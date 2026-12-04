@@ -1710,6 +1710,13 @@ export default class Conf<T extends Record<string, any> = Record<string, unknown
 
 		// `fs.watchFile` polls, and its default interval of 5007 ms would report a change to the caller about six seconds later.
 		this.#debouncedChangeHandler = debounceFn(reportChange, {wait: 1000});
+		this.#pollFile();
+	}
+
+	#pollFile(): void {
+		if (this.#watchFileListener) {
+			return;
+		}
 
 		this.#watchFileListener = () => {
 			this.#debouncedChangeHandler?.();
@@ -1733,13 +1740,22 @@ export default class Conf<T extends Record<string, any> = Record<string, unknown
 		const directory = path.dirname(file);
 		const basename = Buffer.from(path.basename(file));
 		fs.mkdirSync(directory, {recursive: true});
-		this.#watchers.set(file, fs.watch(directory, {persistent: false, encoding: 'buffer'}, (_eventType, filename) => {
+		const watcher = fs.watch(directory, {persistent: false, encoding: 'buffer'}, (_eventType, filename) => {
 			if (filename && !filename.equals(basename) && !isSameFile(path.join(directory, filename.toString('utf8')), file)) {
 				return;
 			}
 
 			this.#debouncedChangeHandler?.();
-		}));
+		});
+
+		// A watcher the file system stops serving, such as one on a network drive on Windows, emits an `error`, which is thrown as an uncaught exception where nothing listens for it. The config file is polled instead, the way it is on Linux.
+		watcher.on('error', () => {
+			watcher.close();
+			this.#watchers.delete(file);
+			this.#pollFile();
+		});
+
+		this.#watchers.set(file, watcher);
 	}
 
 	/**

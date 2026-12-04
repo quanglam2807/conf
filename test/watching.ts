@@ -410,6 +410,39 @@ describe('two stores, one of them watching, on the same file', () => {
 	});
 });
 
+describe('a directory watcher that fails', () => {
+	it('polls the config file instead of throwing', async () => {
+		// The directory watchers are the ones macOS and Windows use, and a failure is what a network drive on Windows gives them, so both are made here.
+		const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', {value: 'darwin'});
+		const originalWatch = fs.watch;
+		const watchers: fs.FSWatcher[] = [];
+		fs.watch = ((...arguments_: Parameters<typeof fs.watch>) => {
+			const watcher = originalWatch(...arguments_);
+			watchers.push(watcher);
+			return watcher;
+		}) as typeof fs.watch;
+
+		try {
+			const conf = trackConf(new Conf({cwd: createTempDirectory(), cache: true, watch: true}));
+			conf.set('foo', '🐴');
+
+			for (const watcher of watchers) {
+				assert.doesNotThrow(() => watcher.emit('error', new Error('UNKNOWN: unknown error, watch')));
+			}
+
+			const changePromise = pEvent(conf.events, 'change', {timeout: 4000});
+			createExistingConfig(path.dirname(conf.path), {foo: '🦄'});
+
+			await changePromise;
+			assert.strictEqual(conf.get('foo'), '🦄');
+		} finally {
+			fs.watch = originalWatch;
+			Object.defineProperty(process, 'platform', platformDescriptor!);
+		}
+	});
+});
+
 describe('a watcher that polls the config file', () => {
 	it('reports a change without waiting for the default `fs.watchFile` interval', async () => {
 		await withPollingWatcher(async () => {
